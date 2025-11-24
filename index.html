@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Caméra avec filtre 3 zones</title>
+
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 900px;
+      margin: 20px auto;
+      text-align: center;
+      background: #f5f5f5;
+    }
+
+    #container {
+      position: relative;
+      display: inline-block;
+      margin-top: 20px;
+      width: 100%;
+      max-width: 600px;
+    }
+
+    canvas {
+      width: 100%;
+      border-radius: 10px;
+      background: black;
+      display: block;
+    }
+
+    button {
+      padding: 10px 18px;
+      font-size: 15px;
+      border-radius: 8px;
+      border: none;
+      background: #007aff;
+      color: white;
+      cursor: pointer;
+      margin: 4px 2px;
+    }
+
+    button:disabled {
+      background: #aaa;
+      cursor: default;
+    }
+
+    button:hover:not(:disabled) {
+      background: #005bbb;
+    }
+
+    #status {
+      margin-top: 10px;
+      font-size: 15px;
+      color: #444;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>Caméra avec filtre 3 zones</h1>
+
+  <p>
+    Ratios : <strong>haut 25%</strong> – <strong>milieu 50%</strong> – <strong>bas 25%</strong><br>
+    1️⃣ Ouvre la caméra &nbsp; 2️⃣ ⏺️ Enregistre si tu veux.
+  </p>
+
+  <div>
+    <button id="startCameraBtn">📷 Ouvrir la caméra (arrière)</button>
+  </div>
+  <div>
+    <button id="startRecBtn" disabled>⏺️ Commencer l’enregistrement</button>
+    <button id="stopRecBtn" disabled>⏹️ Arrêter l’enregistrement</button>
+  </div>
+
+  <div id="status"></div>
+
+  <div id="container">
+    <!-- vidéo brute cachée -->
+    <video id="rawVideo" autoplay playsinline muted style="display:none;"></video>
+    <!-- canvas visible : vidéo + zones -->
+    <canvas id="viewCanvas"></canvas>
+  </div>
+
+  <script>
+    const startCameraBtn = document.getElementById('startCameraBtn');
+    const startRecBtn = document.getElementById('startRecBtn');
+    const stopRecBtn = document.getElementById('stopRecBtn');
+    const statusEl = document.getElementById('status');
+
+    const rawVideo = document.getElementById('rawVideo');
+    const viewCanvas = document.getElementById('viewCanvas');
+    const vctx = viewCanvas.getContext('2d');
+
+    let stream = null;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let recording = false;
+    let renderRunning = false;
+
+    // ----------- RATIOS DES ZONES -----------
+    const TOP_RATIO = 0.25;    // 25% haut
+    const MIDDLE_RATIO = 0.50; // 50% milieu
+    // bas = 0.25 automatiquement
+
+    function drawZones(ctx, w, h) {
+      const topHeight = h * TOP_RATIO;
+      const middleHeight = h * MIDDLE_RATIO;
+      const bottomHeight = h - topHeight - middleHeight;
+
+      ctx.globalAlpha = 0.04; // plus clair qu’avant
+
+      // zone haute
+      ctx.fillStyle = 'red';
+      ctx.fillRect(0, 0, w, topHeight);
+
+      // zone milieu
+      ctx.fillStyle = 'yellow';
+      ctx.fillRect(0, topHeight, w, middleHeight);
+
+      // zone basse
+      ctx.fillStyle = 'green';
+      ctx.fillRect(0, topHeight + middleHeight, w, bottomHeight);
+
+      ctx.globalAlpha = 1;
+
+      // lignes
+      ctx.strokeStyle = 'black';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, topHeight);
+      ctx.lineTo(w, topHeight);
+      ctx.moveTo(0, topHeight + middleHeight);
+      ctx.lineTo(w, topHeight + middleHeight);
+      ctx.stroke();
+
+      // labels
+      ctx.font = '20px Arial';
+      ctx.fillStyle = 'black';
+      ctx.fillText('Zone haute', 10, 25);
+      ctx.fillText('Zone milieu', 10, topHeight + 25);
+      ctx.fillText('Zone basse', 10, topHeight + middleHeight + 25);
+    }
+
+    // ----------- BOUCLE DE RENDU -----------
+    function renderLoop() {
+      if (!stream || rawVideo.readyState < 2) {
+        requestAnimationFrame(renderLoop);
+        return;
+      }
+
+      const w = rawVideo.videoWidth;
+      const h = rawVideo.videoHeight;
+
+      if (w && h) {
+        if (viewCanvas.width !== w || viewCanvas.height !== h) {
+          viewCanvas.width = w;
+          viewCanvas.height = h;
+        }
+
+        // dessine la vidéo
+        vctx.drawImage(rawVideo, 0, 0, w, h);
+        // dessine les zones par-dessus
+        drawZones(vctx, w, h);
+      }
+
+      if (renderRunning) {
+        requestAnimationFrame(renderLoop);
+      }
+    }
+
+    // ----------- OUVERTURE CAMÉRA -----------
+    async function startCamera() {
+      try {
+        statusEl.textContent = 'Demande d’accès à la caméra…';
+
+        if (stream) {
+          stream.getTracks().forEach(t => t.stop());
+        }
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: true
+        });
+
+        rawVideo.srcObject = stream;
+        await rawVideo.play();   // important pour avoir videoWidth/Height
+
+        renderRunning = true;
+        renderLoop();
+
+        statusEl.textContent = 'Caméra arrière activée ✔️';
+        startRecBtn.disabled = false;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = '❌ Erreur : impossible d’accéder à la caméra.';
+      }
+    }
+
+    // ----------- ENREGISTREMENT -----------
+    function startRecording() {
+      if (!stream) {
+        statusEl.textContent = 'Commence par ouvrir la caméra.';
+        return;
+      }
+
+      if (!('MediaRecorder' in window)) {
+        statusEl.textContent = '❌ Enregistrement non supporté.';
+        return;
+      }
+
+      const fps = 25;
+      const combinedStream = viewCanvas.captureStream(fps);
+
+      const audioTracks = stream.getAudioTracks();
+      audioTracks.forEach(track => combinedStream.addTrack(track));
+
+      recordedChunks = [];
+      try {
+        mediaRecorder = new MediaRecorder(combinedStream, {
+          mimeType: 'video/webm;codecs=vp9'
+        });
+      } catch (e) {
+        mediaRecorder = new MediaRecorder(combinedStream);
+      }
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) recordedChunks.push(e.data);
+      };
+
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'video-zones.webm';
+        a.click();
+        URL.revokeObjectURL(url);
+
+        statusEl.textContent = '🎬 Vidéo téléchargée.';
+      };
+
+      mediaRecorder.start();
+      recording = true;
+      startRecBtn.disabled = true;
+      stopRecBtn.disabled = false;
+      statusEl.textContent = '🔴 Enregistrement en cours…';
+    }
+
+    function stopRecording() {
+      if (mediaRecorder && recording) {
+        mediaRecorder.stop();
+        recording = false;
+        startRecBtn.disabled = false;
+        stopRecBtn.disabled = true;
+      }
+    }
+
+    // ----------- LISTENERS -----------
+    startCameraBtn.addEventListener('click', startCamera);
+    startRecBtn.addEventListener('click', startRecording);
+    stopRecBtn.addEventListener('click', stopRecording);
+  </script>
+
+</body>
+</html>
